@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { creditWallet } from "@/lib/wallet";
 import { getPlatformAdminId } from "@/lib/platformAdmin";
 
-export async function POST(req: Request) {
+export async function POST() {
     try {
         const user = await requireAuth();
 
@@ -32,30 +32,10 @@ export async function POST(req: Request) {
 
         for (const purchase of purchases) {
             const teacherShare = Math.floor(purchase.pdf.price * 0.75);
-            const platformShare = purchase.pdf.price - teacherShare;
 
             // Teacher earnings
             expectedBalances[purchase.pdf.teacherId] =
                 (expectedBalances[purchase.pdf.teacherId] || 0) + teacherShare;
-
-            // Platform admin earnings
-            if (platformAdminId) {
-                expectedBalances[platformAdminId] =
-                    (expectedBalances[platformAdminId] || 0) + platformShare;
-            }
-        }
-
-        // Also add teacher verification fees to platform admin
-        if (platformAdminId) {
-            const completedVerifications = await prisma.pendingPayment.count({
-                where: {
-                    type: "TEACHER_VERIFICATION",
-                    status: "COMPLETED",
-                },
-            });
-            expectedBalances[platformAdminId] =
-                (expectedBalances[platformAdminId] || 0) +
-                completedVerifications * 100;
         }
 
         // Get all existing wallets
@@ -65,23 +45,24 @@ export async function POST(req: Request) {
             walletMap[w.userId] = { id: w.id, balance: w.balance };
         }
 
-        // Get total debits (withdrawals) per user from wallet transactions
-        const allWalletTransactions = await prisma.walletTransaction.findMany({
-            where: { type: "DEBIT" },
-            include: {
-                wallet: {
-                    select: { userId: true },
-                },
+        // Count only completed or in-flight withdrawals so failed withdrawals never understate balance
+        const withdrawalRequests = await prisma.withdrawalRequest.findMany({
+            where: {
+                status: { in: ["COMPLETED", "PROCESSING", "PENDING"] },
+            },
+            select: {
+                userId: true,
+                amount: true,
             },
         });
 
-        const totalDebits: Record<string, number> = {};
-        for (const tx of allWalletTransactions) {
-            totalDebits[tx.wallet.userId] =
-                (totalDebits[tx.wallet.userId] || 0) + tx.amount;
+        const totalWithdrawnOrReserved: Record<string, number> = {};
+        for (const w of withdrawalRequests) {
+            totalWithdrawnOrReserved[w.userId] =
+                (totalWithdrawnOrReserved[w.userId] || 0) + w.amount;
         }
 
-        // Reconcile: for each user with expected earnings, ensure wallet reflects correct balance
+        // Reconcile teacher wallets (platform admin wallet tracks real Safaricom balance via manual sync)
         let reconciled = 0;
         const details: Array<{
             userId: string;
@@ -90,19 +71,18 @@ export async function POST(req: Request) {
             credited: number;
         }> = [];
 
-        for (const [userId, expectedTotal] of Object.entries(
-            expectedBalances
-        )) {
-            // If the user is a teacher and not the current user or admin, skip for teacher role
+        for (const [userId, expectedTotal] of Object.entries(expectedBalances)) {
+            if (platformAdminId && userId === platformAdminId) {
+                continue;
+            }
             if (user.role === "TEACHER" && userId !== user.id) {
                 continue;
             }
 
             const currentWallet = walletMap[userId];
-            const debits = totalDebits[userId] || 0;
+            const withdrawn = totalWithdrawnOrReserved[userId] || 0;
 
-            // Expected current balance = total earnings - total withdrawals
-            const expectedCurrentBalance = expectedTotal - debits;
+            const expectedCurrentBalance = expectedTotal - withdrawn;
             const actualBalance = currentWallet?.balance || 0;
 
             if (expectedCurrentBalance > actualBalance) {
@@ -123,7 +103,7 @@ export async function POST(req: Request) {
             reconciled,
             details,
         });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error("Reconciliation error:", error);
         return handleAuthError(error);
     }

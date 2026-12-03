@@ -1,7 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import {
     Card,
@@ -18,7 +17,26 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table";
+import { buildWalletHistory, WalletHistoryItem } from "@/lib/wallet";
 import WithdrawButton from "./WithdrawButton";
+import SyncBalanceButton from "./SyncBalanceButton";
+
+function renderStatusBadge(item: WalletHistoryItem) {
+    switch (item.status) {
+        case "COMPLETED":
+            return <Badge variant="default">Completed</Badge>;
+        case "PENDING":
+        case "PROCESSING":
+            return (
+                <Badge variant="secondary" className="bg-amber-100 text-amber-800 hover:bg-amber-100">
+                    Processing
+                </Badge>
+            );
+        case "FAILED":
+        case "REFUNDED":
+            return <Badge variant="destructive">Failed</Badge>;
+    }
+}
 
 export default async function AdminWalletPage() {
     const user = await getCurrentUser();
@@ -27,21 +45,25 @@ export default async function AdminWalletPage() {
         redirect("/admin/unauthorized");
     }
 
-    // Fetch wallet data with withdrawal requests
-    const [wallet, withdrawalRequests] = await Promise.all([
+    // Fetch wallet data, withdrawal requests, and completed withdrawal sum
+    const [wallet, withdrawalRequests, completedWithdrawals] = await Promise.all([
         prisma.wallet.findUnique({
             where: { userId: user.id },
             include: {
                 walletTransactions: {
                     orderBy: { createdAt: "desc" },
-                    take: 20,
+                    take: 50,
                 },
             },
         }),
         prisma.withdrawalRequest.findMany({
             where: { userId: user.id },
             orderBy: { createdAt: "desc" },
-            take: 20,
+            take: 50,
+        }),
+        prisma.withdrawalRequest.aggregate({
+            where: { userId: user.id, status: "COMPLETED" },
+            _sum: { amount: true },
         }),
     ]);
 
@@ -50,36 +72,35 @@ export default async function AdminWalletPage() {
         prisma.purchase.findMany({
             include: {
                 pdf: {
-                    select: { price: true }
-                }
-            }
+                    select: { price: true },
+                },
+            },
         }),
         prisma.pendingPayment.count({
             where: {
                 type: "TEACHER_VERIFICATION",
-                status: "COMPLETED"
-            }
-        })
+                status: "COMPLETED",
+            },
+        }),
     ]);
+
     type PurchaseWithPdf = typeof totalPurchases[number];
-    const totalRevenue = totalPurchases.reduce((sum: number, purchase: PurchaseWithPdf) => sum + purchase.pdf.price, 0);
+    const totalRevenue = totalPurchases.reduce(
+        (sum: number, purchase: PurchaseWithPdf) => sum + purchase.pdf.price,
+        0
+    );
     const platformCommission = Math.floor(totalRevenue * 0.25);
     const verificationFees = teacherVerifications * 100;
     const totalPlatformEarnings = platformCommission + verificationFees;
 
-    // Use wallet balance, or fall back to calculated platform earnings if wallet hasn't been credited yet
-    const balance = wallet?.balance || totalPlatformEarnings;
-    const transactions = wallet?.walletTransactions || [];
-    type Transaction = typeof transactions[number];
-
-    // Calculate total credits and debits
-    const totalCredits = transactions
-        .filter((t: Transaction) => t.type === "CREDIT")
-        .reduce((sum: number, t: Transaction) => sum + t.amount, 0);
-
-    const totalDebits = transactions
-        .filter((t: Transaction) => t.type === "DEBIT")
-        .reduce((sum: number, t: Transaction) => sum + t.amount, 0);
+    // Always use the actual DB wallet balance (never fall back to lifetime earnings on 0)
+    const balance = wallet?.balance ?? 0;
+    const totalWithdrawn = completedWithdrawals._sum.amount ?? 0;
+    const historyItems = buildWalletHistory(
+        wallet?.walletTransactions ?? [],
+        withdrawalRequests,
+        20
+    );
 
     return (
         <div className="min-h-screen bg-background">
@@ -89,22 +110,22 @@ export default async function AdminWalletPage() {
                     <div>
                         <h1 className="text-3xl font-bold text-foreground mb-2">Platform Wallet</h1>
                         <p className="text-muted-foreground">
-                            Manage platform earnings and withdrawals
+                            Manage platform earnings, Safaricom balance sync, and withdrawals
                         </p>
                     </div>
-                   
                 </div>
 
                 {/* Balance Card */}
                 <Card className="mb-8 bg-linear-to-br from-primary/10 to-primary/5 border-primary/20">
                     <CardHeader>
-                        <CardDescription>Available Balance</CardDescription>
+                        <CardDescription>Available Balance (Synced with M-Pesa)</CardDescription>
                         <CardTitle className="text-5xl font-bold text-primary">
                             KES {balance.toLocaleString()}
                         </CardTitle>
                     </CardHeader>
-                    <CardContent>
+                    <CardContent className="flex flex-wrap items-center gap-3">
                         <WithdrawButton balance={balance} phone={user.phone} />
+                        <SyncBalanceButton currentBalance={balance} />
                     </CardContent>
                 </Card>
 
@@ -156,9 +177,9 @@ export default async function AdminWalletPage() {
                         </CardHeader>
                         <CardContent>
                             <p className="text-2xl font-bold text-orange-600">
-                                KES {totalDebits.toLocaleString()}
+                                KES {totalWithdrawn.toLocaleString()}
                             </p>
-                            <p className="text-xs text-muted-foreground mt-1">Withdrawn amount</p>
+                            <p className="text-xs text-muted-foreground mt-1">Completed M-Pesa payouts</p>
                         </CardContent>
                     </Card>
                 </div>
@@ -168,11 +189,11 @@ export default async function AdminWalletPage() {
                     <CardHeader>
                         <CardTitle>Transaction History</CardTitle>
                         <CardDescription>
-                            Platform wallet transactions
+                            Platform wallet transactions and M-Pesa withdrawal statuses
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
-                        {transactions.length === 0 ? (
+                        {historyItems.length === 0 ? (
                             <div className="text-center py-12">
                                 <svg
                                     className="w-16 h-16 mx-auto text-muted-foreground mb-4"
@@ -207,25 +228,19 @@ export default async function AdminWalletPage() {
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
-                                        {transactions.map((transaction: Transaction) => {
-                                            // Match DEBIT transactions to withdrawal requests by amount
-                                            // and closest timestamp, using a consumed set to avoid double-matching
-                                            const withdrawal = transaction.type === "DEBIT"
-                                                ? withdrawalRequests.find(w =>
-                                                    w.amount === transaction.amount
-                                                )
-                                                : null;
+                                        {historyItems.map((item) => {
+                                            const isCredit = item.kind === "CREDIT";
+                                            const isFailed =
+                                                item.status === "FAILED" || item.status === "REFUNDED";
 
                                             return (
-                                                <TableRow key={transaction.id}>
+                                                <TableRow key={item.id}>
                                                     <TableCell className="text-muted-foreground">
-                                                        {new Date(
-                                                            transaction.createdAt
-                                                        ).toLocaleString()}
+                                                        {new Date(item.createdAt).toLocaleString()}
                                                     </TableCell>
                                                     <TableCell>
                                                         <div className="flex items-center space-x-2">
-                                                            {transaction.type === "CREDIT" ? (
+                                                            {isCredit ? (
                                                                 <>
                                                                     <svg
                                                                         className="w-4 h-4 text-green-600"
@@ -240,14 +255,12 @@ export default async function AdminWalletPage() {
                                                                             d="M12 4v16m8-8H4"
                                                                         />
                                                                     </svg>
-                                                                    <span className="font-medium">
-                                                                        Credit
-                                                                    </span>
+                                                                    <span className="font-medium">Credit</span>
                                                                 </>
                                                             ) : (
                                                                 <>
                                                                     <svg
-                                                                        className="w-4 h-4 text-orange-600"
+                                                                        className={`w-4 h-4 ${isFailed ? "text-destructive" : "text-orange-600"}`}
                                                                         fill="none"
                                                                         viewBox="0 0 24 24"
                                                                         stroke="currentColor"
@@ -259,32 +272,43 @@ export default async function AdminWalletPage() {
                                                                             d="M20 12H4"
                                                                         />
                                                                     </svg>
-                                                                    <span className="font-medium">
-                                                                        Withdrawal
-                                                                    </span>
+                                                                    <div>
+                                                                        <span className="font-medium">Withdrawal</span>
+                                                                        {isFailed && item.failureReason && (
+                                                                            <p className="text-xs text-destructive max-w-xs truncate" title={item.failureReason}>
+                                                                                {item.failureReason}
+                                                                            </p>
+                                                                        )}
+                                                                        {item.status === "COMPLETED" && item.mpesaReceiptNumber && (
+                                                                            <p className="text-xs text-muted-foreground font-mono">
+                                                                                {item.mpesaReceiptNumber}
+                                                                            </p>
+                                                                        )}
+                                                                    </div>
                                                                 </>
                                                             )}
                                                         </div>
                                                     </TableCell>
                                                     <TableCell
-                                                        className={`font-bold ${transaction.type === "CREDIT"
-                                                            ? "text-green-600"
-                                                            : "text-orange-600"
-                                                            }`}
+                                                        className={`font-bold ${
+                                                            isCredit
+                                                                ? "text-green-600"
+                                                                : isFailed
+                                                                ? "text-muted-foreground line-through"
+                                                                : "text-orange-600"
+                                                        }`}
                                                     >
-                                                        {transaction.type === "CREDIT" ? "+" : "-"}
-                                                        KES {transaction.amount.toLocaleString()}
+                                                        {isCredit ? "+" : isFailed ? "" : "-"}
+                                                        KES {item.amount.toLocaleString()}
                                                     </TableCell>
                                                     <TableCell className="text-muted-foreground">
-                                                        {withdrawal ? (
-                                                            <span className="font-mono text-sm">{withdrawal.phone}</span>
+                                                        {item.phone ? (
+                                                            <span className="font-mono text-sm">{item.phone}</span>
                                                         ) : (
                                                             <span className="text-gray-400">—</span>
                                                         )}
                                                     </TableCell>
-                                                    <TableCell>
-                                                        <Badge variant="default">Completed</Badge>
-                                                    </TableCell>
+                                                    <TableCell>{renderStatusBadge(item)}</TableCell>
                                                 </TableRow>
                                             );
                                         })}

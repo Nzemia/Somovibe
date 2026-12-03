@@ -276,7 +276,7 @@ export default async function AdminDashboard() {
                                 <div className="text-xs text-muted-foreground space-y-1">
                                     <p>• {totalPurchases} total purchases completed</p>
                                     <p>• {teacherVerifications} teachers verified</p>
-                                    <p>• Current wallet balance: KES {platformWallet?.balance || expectedPlatformEarnings}</p>
+                                    <p>• Current wallet balance: KES {(platformWallet?.balance ?? 0).toLocaleString()}</p>
                                 </div>
                             </div>
                         </div>

@@ -1,19 +1,40 @@
 import { prisma } from "@/lib/prisma";
 import { requireAuth, handleAuthError } from "@/lib/apiAuth";
 import { NextResponse } from "next/server";
-import { debitWallet, creditWallet } from "@/lib/wallet";
+import { reserveWalletFundsTx, releaseReservedFundsTx } from "@/lib/wallet";
 import { initiateB2CPayment } from "@/lib/mpesa";
 
 const MIN_WITHDRAWAL = 10; // Minimum KES 10
 const MAX_WITHDRAWAL = 150000; // Maximum KES 150,000
 
+function extractB2CErrorMessage(error: unknown): string {
+    if (!error) return "B2C initiation failed";
+    if (typeof error === "string") return error;
+    if (typeof error === "object") {
+        const errObj = error as Record<string, unknown>;
+        if (typeof errObj.errorMessage === "string" && errObj.errorMessage.trim()) {
+            return errObj.errorMessage;
+        }
+        if (typeof errObj.ResponseDescription === "string" && errObj.ResponseDescription.trim()) {
+            return errObj.ResponseDescription;
+        }
+        if (typeof errObj.message === "string" && errObj.message.trim()) {
+            return errObj.message;
+        }
+        return JSON.stringify(error);
+    }
+    return String(error);
+}
+
 export async function POST(req: Request) {
     try {
         const user = await requireAuth();
-        const { amount, phone: rawPhone } = await req.json();
+        const { amount: rawAmount, phone: rawPhone } = await req.json();
 
-        // Validate amount
-        if (!amount || amount < MIN_WITHDRAWAL) {
+        const amount = Number(rawAmount);
+
+        // Validate integer amount
+        if (!Number.isInteger(amount) || amount < MIN_WITHDRAWAL) {
             return NextResponse.json(
                 { error: `Minimum withdrawal amount is KES ${MIN_WITHDRAWAL}` },
                 { status: 400 }
@@ -40,52 +61,58 @@ export async function POST(req: Request) {
             );
         }
 
-        const wallet = await prisma.wallet.findUnique({
-            where: { userId: user.id },
-        });
-
-        if (!wallet || wallet.balance < amount) {
-            return NextResponse.json(
-                { error: "You don't have enough funds in your wallet" },
-                { status: 400 }
-            );
-        }
-
-        // Check for pending withdrawals
-        const pendingWithdrawal = await prisma.withdrawalRequest.findFirst({
-            where: {
-                userId: user.id,
-                status: { in: ["PENDING", "PROCESSING"] },
-            },
-        });
-
-        if (pendingWithdrawal) {
-            return NextResponse.json(
-                { error: "You have a pending withdrawal. Please wait for it to complete before requesting another" },
-                { status: 400 }
-            );
-        }
-
-        // Debit wallet first
+        // Atomically check pending withdrawals, reserve balance, and create WithdrawalRequest
+        let withdrawal;
         try {
-            await debitWallet(user.id, amount);
-        } catch (debitError: any) {
-            console.error("Debit wallet error:", debitError?.message);
+            withdrawal = await prisma.$transaction(
+                async (tx) => {
+                    const pendingWithdrawal = await tx.withdrawalRequest.findFirst({
+                        where: {
+                            userId: user.id,
+                            status: { in: ["PENDING", "PROCESSING"] },
+                        },
+                    });
+
+                    if (pendingWithdrawal) {
+                        throw new Error("PENDING_WITHDRAWAL");
+                    }
+
+                    await reserveWalletFundsTx(tx, user.id, amount);
+
+                    return tx.withdrawalRequest.create({
+                        data: {
+                            userId: user.id,
+                            amount,
+                            phone,
+                            status: "PROCESSING",
+                        },
+                    });
+                },
+                {
+                    maxWait: 10000,
+                    timeout: 20000,
+                }
+            );
+        } catch (txError: unknown) {
+            const txMsg = txError instanceof Error ? txError.message : "";
+            if (txMsg === "PENDING_WITHDRAWAL") {
+                return NextResponse.json(
+                    { error: "You have a pending withdrawal. Please wait for it to complete before requesting another" },
+                    { status: 400 }
+                );
+            }
+            if (txMsg === "Insufficient balance") {
+                return NextResponse.json(
+                    { error: "You don't have enough funds in your wallet" },
+                    { status: 400 }
+                );
+            }
+            console.error("Reserve wallet error:", txMsg);
             return NextResponse.json(
                 { error: "Unable to process withdrawal. Please try again" },
                 { status: 500 }
             );
         }
-
-        // Create withdrawal request
-        const withdrawal = await prisma.withdrawalRequest.create({
-            data: {
-                userId: user.id,
-                amount,
-                phone,
-                status: "PROCESSING",
-            },
-        });
 
         // Initiate M-Pesa B2C payment
         try {
@@ -96,89 +123,76 @@ export async function POST(req: Request) {
             );
 
             if (!b2cResult.success) {
-                // Refund wallet if B2C initiation fails
-                await creditWallet(user.id, amount);
+                const failureReason = extractB2CErrorMessage(b2cResult.error);
 
-                await prisma.withdrawalRequest.update({
-                    where: { id: withdrawal.id },
-                    data: {
-                        status: "FAILED",
-                        failureReason: JSON.stringify(b2cResult.error),
-                    },
+                await prisma.$transaction(async (tx) => {
+                    await releaseReservedFundsTx(tx, user.id, amount);
+                    await tx.withdrawalRequest.update({
+                        where: { id: withdrawal.id },
+                        data: {
+                            status: "FAILED",
+                            failureReason,
+                        },
+                    });
                 });
 
                 console.error("B2C withdrawal failed:", JSON.stringify(b2cResult.error, null, 2));
 
                 return NextResponse.json(
                     {
-                        error: "Withdrawal request failed. Your balance has been refunded. Please try again",
+                        error: `Withdrawal failed (${failureReason}). Your balance was not deducted.`,
                     },
-                    { status: 500 }
+                    { status: 502 }
                 );
             }
 
             // Update withdrawal with M-Pesa conversation ID
-            // Safaricom may use ConversationID or OriginatorConversationID
             const conversationId =
                 b2cResult.data.ConversationID ||
                 b2cResult.data.OriginatorConversationID ||
                 null;
 
-            await prisma.withdrawalRequest.update({
+            const updatedWithdrawal = await prisma.withdrawalRequest.update({
                 where: { id: withdrawal.id },
                 data: {
                     mpesaConversationId: conversationId,
                 },
             });
 
-            // Re-fetch updated withdrawal to return accurate data
-            const updatedWithdrawal = await prisma.withdrawalRequest.findUnique({
-                where: { id: withdrawal.id },
-            });
-
             return NextResponse.json({
-                message: "Withdrawal request sent! You will receive the money shortly",
+                message: "Withdrawal request submitted. Waiting for M-Pesa confirmation...",
                 withdrawal: updatedWithdrawal,
             });
-        } catch (b2cError: any) {
-            // If B2C throws an exception (e.g. token fetch fails), refund the wallet
-            console.error("B2C exception:", b2cError?.message, b2cError?.response?.data);
+        } catch (b2cError: unknown) {
+            const axiosData =
+                typeof b2cError === "object" && b2cError !== null && "response" in b2cError
+                    ? (b2cError as { response?: { data?: unknown } }).response?.data
+                    : undefined;
+            const errMessage = b2cError instanceof Error ? b2cError.message : "B2C exception";
+            console.error("B2C exception:", errMessage, axiosData);
+            const failureReason = extractB2CErrorMessage(axiosData || errMessage);
 
-            await creditWallet(user.id, amount);
-
-            await prisma.withdrawalRequest.update({
-                where: { id: withdrawal.id },
-                data: {
-                    status: "FAILED",
-                    failureReason: b2cError?.message || "B2C exception",
-                },
+            await prisma.$transaction(async (tx) => {
+                await releaseReservedFundsTx(tx, user.id, amount);
+                await tx.withdrawalRequest.update({
+                    where: { id: withdrawal.id },
+                    data: {
+                        status: "FAILED",
+                        failureReason,
+                    },
+                });
             });
 
             return NextResponse.json(
                 {
-                    error: "Withdrawal failed. Your balance has been refunded. Please try again later",
+                    error: "Withdrawal failed while contacting M-Pesa. Your balance was not deducted.",
                 },
-                { status: 500 }
+                { status: 502 }
             );
         }
-    } catch (error: any) {
-        console.error("Withdrawal error:", error?.message || error);
-
-        if (error instanceof Error) {
-            if (error.message === "UNAUTHORIZED") {
-                return NextResponse.json({ error: "Please log in to continue" }, { status: 401 });
-            }
-            if (error.message === "FORBIDDEN") {
-                return NextResponse.json({ error: "You don't have permission to do that" }, { status: 403 });
-            }
-            if (error.message === "USER_NOT_FOUND") {
-                return NextResponse.json({ error: "Account not found" }, { status: 404 });
-            }
-        }
-
-        return NextResponse.json(
-            { error: "Withdrawal failed. Please try again" },
-            { status: 500 }
-        );
+    } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : error;
+        console.error("Withdrawal error:", msg);
+        return handleAuthError(error);
     }
 }
