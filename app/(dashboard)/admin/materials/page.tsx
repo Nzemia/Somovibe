@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import { DashboardBackButton } from "@/components/DashboardBackButton";
 import MaterialActions from "./MaterialActions";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -82,7 +83,7 @@ export default async function AllMaterialsPage({
                             View and manage all uploaded learning materials
                         </p>
                     </div>
-                   
+                    <DashboardBackButton href="/admin" variant="admin" />
                 </div>
 
                 {/* Filter */}

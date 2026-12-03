@@ -59,15 +59,28 @@ export async function initiateB2CPayment(
             }
         );
 
+        const data = response.data;
+        if (data?.ResponseCode && data.ResponseCode !== "0") {
+            return {
+                success: false,
+                error: data,
+            };
+        }
+
         return {
             success: true,
-            data: response.data,
+            data,
         };
-    } catch (error: any) {
-        console.error("B2C Payment Error:", error.response?.data?.errorMessage || error.message);
+    } catch (error: unknown) {
+        const errData =
+            typeof error === "object" && error !== null && "response" in error
+                ? (error as { response?: { data?: { errorMessage?: string } } }).response?.data
+                : undefined;
+        const errMsg = error instanceof Error ? error.message : String(error);
+        console.error("B2C Payment Error:", errData?.errorMessage || errMsg);
         return {
             success: false,
-            error: error.response?.data || error.message,
+            error: errData || errMsg,
         };
     }
 }

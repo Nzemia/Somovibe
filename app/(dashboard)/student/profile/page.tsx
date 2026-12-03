@@ -12,6 +12,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import ProfileForm from "./ProfileForm"
 import PasswordChangeForm from "@/components/PasswordChangeForm"
+import { DashboardBackButton } from "@/components/DashboardBackButton"
 
 export default async function StudentProfilePage() {
     const user = await getCurrentUser()
@@ -45,7 +46,7 @@ export default async function StudentProfilePage() {
         <div className="min-h-screen bg-background">
             <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
                 {/* Header */}
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-8 gap-4">
+                <div className="flex items-center justify-between mb-8 gap-4">
                     <div>
                         <h1 className="text-3xl font-bold text-foreground mb-2">
                             My Profile
@@ -54,7 +55,7 @@ export default async function StudentProfilePage() {
                             Manage your account information
                         </p>
                     </div>
-                    
+                    <DashboardBackButton href="/student" variant="student" />
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

@@ -4,20 +4,58 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import WithdrawButton from "./WithdrawButton";
 import { TeacherFAB } from "@/components/TeacherFAB";
+import { buildWalletHistory, expireStaleWithdrawals, WalletHistoryItem } from "@/lib/wallet";
+
+export const dynamic = "force-dynamic";
+
+function getStatusPill(item: WalletHistoryItem) {
+    switch (item.status) {
+        case "COMPLETED":
+            return {
+                label: "Completed",
+                classes: "bg-[#f0faf5] text-[#006832]",
+            };
+        case "PENDING":
+        case "PROCESSING":
+            return {
+                label: "Processing",
+                classes: "bg-amber-50 text-amber-700",
+            };
+        case "FAILED":
+        case "REFUNDED":
+            return {
+                label: "Failed",
+                classes: "bg-red-50 text-red-700",
+            };
+    }
+}
 
 export default async function WalletPage() {
     const user = await getCurrentUser();
     if (!user || user.role !== "TEACHER") redirect("/");
 
-    const wallet = await prisma.wallet.findUnique({
-        where: { userId: user.id },
-        include: {
-            walletTransactions: {
-                orderBy: { createdAt: "desc" },
-                take: 20,
+    await expireStaleWithdrawals(user.id);
+
+    const [wallet, withdrawalRequests, completedWithdrawals] = await Promise.all([
+        prisma.wallet.findUnique({
+            where: { userId: user.id },
+            include: {
+                walletTransactions: {
+                    orderBy: { createdAt: "desc" },
+                    take: 50,
+                },
             },
-        },
-    });
+        }),
+        prisma.withdrawalRequest.findMany({
+            where: { userId: user.id },
+            orderBy: { createdAt: "desc" },
+            take: 50,
+        }),
+        prisma.withdrawalRequest.aggregate({
+            where: { userId: user.id, status: "COMPLETED" },
+            _sum: { amount: true },
+        }),
+    ]);
 
     const materials = await prisma.pdf.findMany({
         where: { teacherId: user.id },
@@ -27,12 +65,19 @@ export default async function WalletPage() {
         },
     });
 
-    const totalEarnings  = materials.reduce((s, m) => s + m.purchases.length * Math.floor(m.price * 0.75), 0);
-    const totalSales     = materials.reduce((s, m) => s + m.purchases.length, 0);
-    const balance        = wallet?.balance ?? 0;
-    const transactions   = wallet?.walletTransactions ?? [];
-    const totalCredits   = transactions.filter(t => t.type === "CREDIT").reduce((s, t) => s + t.amount, 0);
-    const totalWithdrawn = transactions.filter(t => t.type === "DEBIT").reduce((s, t) => s + t.amount, 0);
+    const totalEarnings = materials.reduce((s, m) => s + m.purchases.length * Math.floor(m.price * 0.75), 0);
+    const totalSales = materials.reduce((s, m) => s + m.purchases.length, 0);
+    const balance = wallet?.balance ?? 0;
+    const allHistoryItems = buildWalletHistory(
+        wallet?.walletTransactions ?? [],
+        withdrawalRequests,
+        50
+    );
+    const historyItems = allHistoryItems.slice(0, 20);
+    const totalCredits = allHistoryItems
+        .filter((item) => item.kind === "CREDIT")
+        .reduce((s, item) => s + item.amount, 0);
+    const totalWithdrawn = completedWithdrawals._sum.amount ?? 0;
 
     const heroBannerStats = [
         {
@@ -136,12 +181,12 @@ export default async function WalletPage() {
                         <h2 className="text-lg font-bold text-gray-900">Transaction History</h2>
                         <p className="text-xs text-gray-500 mt-0.5">Your recent wallet activity</p>
                     </div>
-                    {transactions.length > 0 && (
-                        <span className="text-xs bg-gray-100 text-gray-500 px-2.5 py-1 rounded-full">{transactions.length} transactions</span>
+                    {historyItems.length > 0 && (
+                        <span className="text-xs bg-gray-100 text-gray-500 px-2.5 py-1 rounded-full">{historyItems.length} transactions</span>
                     )}
                 </div>
 
-                {transactions.length === 0 ? (
+                {historyItems.length === 0 ? (
                     <div className="text-center py-16 px-4">
                         <div className="w-16 h-16 rounded-2xl bg-[#f0faf5] text-[#008c43] flex items-center justify-center mx-auto mb-4">
                             <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -160,12 +205,21 @@ export default async function WalletPage() {
                     </div>
                 ) : (
                     <div className="divide-y divide-gray-50">
-                        {transactions.map((tx) => {
-                            const isCredit = tx.type === "CREDIT";
+                        {historyItems.map((item) => {
+                            const isCredit = item.kind === "CREDIT";
+                            const isFailed = item.status === "FAILED" || item.status === "REFUNDED";
+                            const pill = getStatusPill(item);
+
                             return (
-                                <div key={tx.id} className="flex items-center justify-between px-5 sm:px-6 py-4 hover:bg-gray-50/60 transition-colors">
+                                <div key={item.id} className="flex items-center justify-between px-5 sm:px-6 py-4 hover:bg-gray-50/60 transition-colors">
                                     <div className="flex items-center gap-3">
-                                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isCredit ? "bg-emerald-50 text-emerald-600" : "bg-amber-50 text-amber-600"}`}>
+                                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                            isCredit
+                                                ? "bg-emerald-50 text-emerald-600"
+                                                : isFailed
+                                                ? "bg-red-50 text-red-600"
+                                                : "bg-amber-50 text-amber-600"
+                                        }`}>
                                             {isCredit ? (
                                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
@@ -177,17 +231,33 @@ export default async function WalletPage() {
                                             )}
                                         </div>
                                         <div>
-                                            <p className="text-sm font-semibold text-gray-900">{isCredit ? "Credit" : "Withdrawal"}</p>
-                                            <p className="text-xs text-gray-400">
-                                                {new Date(tx.createdAt).toLocaleString("en-KE", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                                            <p className="text-sm font-semibold text-gray-900">
+                                                {isCredit ? "Credit" : "Withdrawal"}
                                             </p>
+                                            <p className="text-xs text-gray-400">
+                                                {new Date(item.createdAt).toLocaleString("en-KE", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                                                {item.phone ? ` · ${item.phone}` : ""}
+                                            </p>
+                                            {isFailed && item.failureReason && (
+                                                <p className="text-xs text-red-600 mt-0.5 max-w-sm truncate" title={item.failureReason}>
+                                                    {item.failureReason}
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
                                     <div className="text-right">
-                                        <p className={`text-sm font-extrabold ${isCredit ? "text-emerald-600" : "text-amber-600"}`}>
-                                            {isCredit ? "+" : "−"}KES {tx.amount.toLocaleString()}
+                                        <p className={`text-sm font-extrabold ${
+                                            isCredit
+                                                ? "text-emerald-600"
+                                                : isFailed
+                                                ? "text-gray-400 line-through"
+                                                : "text-amber-600"
+                                        }`}>
+                                            {isCredit ? "+" : isFailed ? "" : "−"}KES {item.amount.toLocaleString()}
                                         </p>
-                                        <span className="text-xs bg-[#f0faf5] text-[#006832] font-semibold px-2 py-0.5 rounded-full">Completed</span>
+                                        <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${pill.classes}`}>
+                                            {pill.label}
+                                        </span>
                                     </div>
                                 </div>
                             );

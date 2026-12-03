@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import { DashboardBackButton } from "@/components/DashboardBackButton";
 
 export default async function StudentDownloadsPage() {
     const user = await getCurrentUser();
@@ -52,12 +53,12 @@ export default async function StudentDownloadsPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 
             {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
+            <div className="flex items-center justify-between gap-4 mb-8">
                 <div>
                     <p className="text-[#008c43] text-sm font-semibold mb-1">Student Dashboard</p>
                     <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">Download History</h1>
                 </div>
-               
+                <DashboardBackButton href="/student" variant="student" />
             </div>
 
             {/* Stats */}
