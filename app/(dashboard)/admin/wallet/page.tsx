@@ -20,6 +20,7 @@ import {
 import { buildWalletHistory, WalletHistoryItem } from "@/lib/wallet";
 import WithdrawButton from "./WithdrawButton";
 import SyncBalanceButton from "./SyncBalanceButton";
+import { DashboardBackButton } from "@/components/DashboardBackButton";
 
 function renderStatusBadge(item: WalletHistoryItem) {
     switch (item.status) {
@@ -113,6 +114,7 @@ export default async function AdminWalletPage() {
                             Manage platform earnings, Safaricom balance sync, and withdrawals
                         </p>
                     </div>
+                    <DashboardBackButton href="/admin" variant="admin" />
                 </div>
 
                 {/* Balance Card */}

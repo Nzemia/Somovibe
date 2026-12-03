@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import { DashboardBackButton } from "@/components/DashboardBackButton";
 import { Badge } from "@/components/ui/badge";
 import {
     Table,
@@ -135,6 +136,7 @@ export default async function ManageTeachersPage({
                             View and manage all teacher accounts
                         </p>
                     </div>
+                    <DashboardBackButton href="/admin" variant="admin" />
                 </div>
 
                 {/* Filter and Search controls */}

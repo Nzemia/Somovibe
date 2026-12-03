@@ -1,8 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import Link from "next/link";
 import ApprovalActions from "@/app/(dashboard)/admin/approvals/ApprovalActions";
+import { DashboardBackButton } from "@/components/DashboardBackButton";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +35,7 @@ export default async function AdminApprovalsPage() {
                             Review and approve teacher-uploaded materials
                         </p>
                     </div>
-                    
+                    <DashboardBackButton href="/admin" variant="admin" />
                 </div>
 
                 {pendingPdfs.length === 0 ? (
