@@ -4,7 +4,9 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import WithdrawButton from "./WithdrawButton";
 import { TeacherFAB } from "@/components/TeacherFAB";
-import { buildWalletHistory, WalletHistoryItem } from "@/lib/wallet";
+import { buildWalletHistory, expireStaleWithdrawals, WalletHistoryItem } from "@/lib/wallet";
+
+export const dynamic = "force-dynamic";
 
 function getStatusPill(item: WalletHistoryItem) {
     switch (item.status) {
@@ -31,6 +33,8 @@ function getStatusPill(item: WalletHistoryItem) {
 export default async function WalletPage() {
     const user = await getCurrentUser();
     if (!user || user.role !== "TEACHER") redirect("/");
+
+    await expireStaleWithdrawals(user.id);
 
     const [wallet, withdrawalRequests, completedWithdrawals] = await Promise.all([
         prisma.wallet.findUnique({

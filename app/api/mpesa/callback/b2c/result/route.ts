@@ -37,6 +37,14 @@ export async function POST(req: Request) {
 
         // Idempotency: ignore callbacks for already-finalized withdrawals
         if (withdrawal.status !== "PENDING" && withdrawal.status !== "PROCESSING") {
+            if (resultCode === 0 && withdrawal.status === "FAILED") {
+                console.error(
+                    "Late M-Pesa B2C success callback received for already-failed withdrawal:",
+                    withdrawal.id,
+                    withdrawal.amount,
+                    conversationIds
+                );
+            }
             return NextResponse.json({ ok: true });
         }
 

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireAuth, handleAuthError } from "@/lib/apiAuth";
+import { expireStaleWithdrawals } from "@/lib/wallet";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,21 @@ export async function GET(req: Request) {
         if (!id) {
             return NextResponse.json({ error: "Withdrawal ID is required" }, { status: 400 });
         }
+
+        const existing = await prisma.withdrawalRequest.findUnique({
+            where: { id },
+            select: { userId: true },
+        });
+
+        if (!existing) {
+            return NextResponse.json({ error: "Withdrawal not found" }, { status: 404 });
+        }
+
+        if (existing.userId !== user.id && user.role !== "ADMIN") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        }
+
+        await expireStaleWithdrawals(existing.userId);
 
         const withdrawal = await prisma.withdrawalRequest.findUnique({
             where: { id },
@@ -32,10 +48,6 @@ export async function GET(req: Request) {
 
         if (!withdrawal) {
             return NextResponse.json({ error: "Withdrawal not found" }, { status: 404 });
-        }
-
-        if (withdrawal.userId !== user.id && user.role !== "ADMIN") {
-            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
         }
 
         return NextResponse.json({

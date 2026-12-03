@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 
 const POLL_INTERVAL_MS = 2000;
-const MAX_POLL_ATTEMPTS = 15;
+const MAX_POLL_ATTEMPTS = 35; // Wait up to ~70s so 60s server timeout resolves cleanly
 
 export default function WithdrawModalButton({
     balance,
@@ -136,7 +136,7 @@ export default function WithdrawModalButton({
             }
 
             if (data.withdrawal?.id) {
-                setStatusNote("Waiting for M-Pesa confirmation...");
+                setStatusNote("Waiting for M-Pesa confirmation (times out after 60s if no response)...");
                 router.refresh();
                 await pollWithdrawalStatus(data.withdrawal.id);
             } else {

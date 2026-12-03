@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requireRole, handleAuthError } from "@/lib/apiAuth";
+import { expireStaleWithdrawals } from "@/lib/wallet";
 import { NextResponse } from "next/server";
 
 export async function POST(req: Request) {
@@ -14,6 +15,8 @@ export async function POST(req: Request) {
                 { status: 400 }
             );
         }
+
+        await expireStaleWithdrawals(admin.id);
 
         const result = await prisma.$transaction(async (tx) => {
             const pendingWithdrawal = await tx.withdrawalRequest.findFirst({

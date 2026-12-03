@@ -17,10 +17,12 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table";
-import { buildWalletHistory, WalletHistoryItem } from "@/lib/wallet";
+import { buildWalletHistory, expireStaleWithdrawals, WalletHistoryItem } from "@/lib/wallet";
 import WithdrawButton from "./WithdrawButton";
 import SyncBalanceButton from "./SyncBalanceButton";
 import { DashboardBackButton } from "@/components/DashboardBackButton";
+
+export const dynamic = "force-dynamic";
 
 function renderStatusBadge(item: WalletHistoryItem) {
     switch (item.status) {
@@ -45,6 +47,8 @@ export default async function AdminWalletPage() {
     if (!user || user.role !== "ADMIN") {
         redirect("/admin/unauthorized");
     }
+
+    await expireStaleWithdrawals(user.id);
 
     // Fetch wallet data, withdrawal requests, and completed withdrawal sum
     const [wallet, withdrawalRequests, completedWithdrawals] = await Promise.all([

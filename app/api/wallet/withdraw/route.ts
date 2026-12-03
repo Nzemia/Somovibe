@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { requireAuth, handleAuthError } from "@/lib/apiAuth";
 import { NextResponse } from "next/server";
-import { reserveWalletFundsTx, releaseReservedFundsTx } from "@/lib/wallet";
+import { reserveWalletFundsTx, releaseReservedFundsTx, expireStaleWithdrawals } from "@/lib/wallet";
 import { initiateB2CPayment } from "@/lib/mpesa";
 
 const MIN_WITHDRAWAL = 10; // Minimum KES 10
@@ -60,6 +60,9 @@ export async function POST(req: Request) {
                 { status: 400 }
             );
         }
+
+        // Expire any stale stuck withdrawals before checking for active pending ones
+        await expireStaleWithdrawals(user.id);
 
         // Atomically check pending withdrawals, reserve balance, and create WithdrawalRequest
         let withdrawal;

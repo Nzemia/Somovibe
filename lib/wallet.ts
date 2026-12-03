@@ -124,6 +124,51 @@ export async function recordConfirmedWithdrawalDebitTx(
     });
 }
 
+export const STALE_WITHDRAWAL_TIMEOUT_MS = 60 * 1000; // 60 seconds
+
+/**
+ * Automatically fails PENDING/PROCESSING withdrawals that never received an M-Pesa callback
+ * within STALE_WITHDRAWAL_TIMEOUT_MS, restoring the reserved wallet balance atomically.
+ */
+export async function expireStaleWithdrawals(userId: string): Promise<number> {
+    const cutoff = new Date(Date.now() - STALE_WITHDRAWAL_TIMEOUT_MS);
+
+    const staleWithdrawals = await prisma.withdrawalRequest.findMany({
+        where: {
+            userId,
+            status: { in: ["PENDING", "PROCESSING"] },
+            createdAt: { lt: cutoff },
+        },
+        select: { id: true, amount: true },
+    });
+
+    if (staleWithdrawals.length === 0) return 0;
+
+    let expiredCount = 0;
+
+    for (const w of staleWithdrawals) {
+        await prisma.$transaction(async (tx) => {
+            const updated = await tx.withdrawalRequest.updateMany({
+                where: {
+                    id: w.id,
+                    status: { in: ["PENDING", "PROCESSING"] },
+                },
+                data: {
+                    status: "FAILED",
+                    failureReason: "Timed out waiting for M-Pesa confirmation",
+                },
+            });
+
+            if (updated.count === 0) return;
+
+            await releaseReservedFundsTx(tx, userId, w.amount);
+            expiredCount++;
+        });
+    }
+
+    return expiredCount;
+}
+
 export interface WalletTxInput {
     id: string;
     amount: number;
